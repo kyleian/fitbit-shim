@@ -1,0 +1,21 @@
+# Maestro E2E flow: Settings screen — disconnect and reconnect Fitbit.
+appId: com.fitbitshim.app
+---
+- launchApp:
+    clearState: true
+    arguments:
+      url: "fitbitshim://auth?user_id=test-user-e2e&fitbit_user_id=FB123&display_name=TestUser"
+
+- waitForAnimationToEnd
+
+- tapOn: "Settings"
+- assertVisible: "Fitbit Account"
+- assertVisible: "TestUser"
+
+# Disconnect
+- tapOn: "Disconnect Fitbit"
+- assertVisible: "Sign out"    # confirmation dialog
+- tapOn: "Sign out"
+
+# Should now show not connected state
+- assertVisible: "Connect Fitbit"

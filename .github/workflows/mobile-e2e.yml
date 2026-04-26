@@ -1,0 +1,134 @@
+name: Mobile E2E (Android Emulator)
+
+# Run on pushes to main and manually via the Actions tab.
+# Skipped on PRs to save CI minutes — E2E is expensive (~30 min).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-e2e.yml"
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    name: Maestro on Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── Node + deps ──────────────────────────────────────────────────────────
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install mobile deps
+        working-directory: mobile
+        run: npm ci
+
+      # ── Java (required by Gradle) ─────────────────────────────────────────
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # ── Android SDK ──────────────────────────────────────────────────────────
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licences
+        run: yes | sdkmanager --licenses || true
+
+      # ── Prebuild + compile debug APK ─────────────────────────────────────────
+      - name: Expo prebuild (generate native Android project)
+        working-directory: mobile
+        run: npx expo prebuild --platform android --no-install
+        env:
+          EXPO_PUBLIC_GEMINI_API_KEY: ${{ secrets.EXPO_PUBLIC_GEMINI_API_KEY || 'e2e-placeholder-key' }}
+          EXPO_PUBLIC_API_URL: http://10.0.2.2:8000
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('mobile/android/**/*.gradle*') }}
+          restore-keys: gradle-
+
+      - name: Build debug APK
+        working-directory: mobile/android
+        run: ./gradlew assembleDebug --no-daemon
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME }}
+
+      # ── Start backend (SQLite, no Docker needed) ──────────────────────────────
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install backend deps
+        run: pip install -r requirements-dev.txt
+
+      - name: Start backend
+        run: |
+          uvicorn app.main:app --host 0.0.0.0 --port 8000 &
+          sleep 5
+          curl -f http://localhost:8000/health
+        env:
+          FITBIT_CLIENT_ID: e2e_client_id
+          FITBIT_CLIENT_SECRET: e2e_client_secret
+          DATABASE_URL: sqlite+aiosqlite:///./e2e_test.db
+          SECRET_KEY: e2e-secret
+
+      # ── Android emulator + Maestro ────────────────────────────────────────────
+      - name: Install Maestro CLI
+        run: |
+          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> $GITHUB_PATH
+
+      - name: Run Maestro flows on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          profile: pixel_6
+          avd-name: test_avd
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            echo "Waiting for emulator to be ready..."
+            adb wait-for-device
+            adb shell input keyevent 82   # unlock screen
+
+            echo "Installing APK..."
+            adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+            echo "Running Maestro flows..."
+            maestro test mobile/.maestro/01_onboarding.yaml
+            maestro test mobile/.maestro/03_settings.yaml
+
+      # ── Artefacts ─────────────────────────────────────────────────────────────
+      - name: Upload APK artefact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+      - name: Upload Maestro logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maestro-logs
+          path: ~/.maestro/tests/
+          retention-days: 3

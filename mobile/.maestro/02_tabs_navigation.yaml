@@ -1,0 +1,24 @@
+# Maestro E2E flow: Bottom tabs are visible once authenticated.
+# This flow injects a mock user_id via deep link to bypass the OAuth flow.
+appId: com.fitbitshim.app
+---
+- launchApp:
+    clearState: true
+    # Simulate the OAuth callback deep link
+    arguments:
+      url: "fitbitshim://auth?user_id=test-user-e2e&fitbit_user_id=FB123&display_name=TestUser"
+
+# Wait for deep link to be processed
+- waitForAnimationToEnd
+
+# After deep link, should be on the home tab showing the camera options
+- assertVisible: "Log Food"
+- assertVisible: "History"
+- assertVisible: "Settings"
+
+- tapOn: "History"
+- assertVisible: "No logs yet"
+
+- tapOn: "Settings"
+- assertVisible: "MacroShim v1.0.0"
+- assertVisible: "Connected"
